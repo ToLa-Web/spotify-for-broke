@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: sonora-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sonora}
+      POSTGRES_USER: ${POSTGRES_USER:-sonora}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sonora_change_me}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - sonora_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sonora} -d ${POSTGRES_DB:-sonora}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: sonora-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: 8080
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-sonora}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-sonora}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-sonora_change_me}
+      SONORA_JWT_SECRET: ${SONORA_JWT_SECRET:-replace-with-a-64-character-random-secret-key-for-production-use}
+      SONORA_MEDIA_DIR: /data/media
+      SONORA_COVER_DIR: /data/covers
+    ports:
+      - "${API_PORT:-8080}:8080"
+    volumes:
+      # Point HOST_MEDIA_DIR in .env to your local music folder or mounted NAS share
+      - "${HOST_MEDIA_DIR:-./sonora-data/media}:/data/media"
+      - sonora_covers:/data/covers
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  sonora_pgdata:
+  sonora_covers:

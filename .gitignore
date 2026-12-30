@@ -1,0 +1,16 @@
+.gradle/
+build/
+**/build/
+local.properties
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/usage.statistics.xml
+.idea/shelf/
+*.iml
+*.jks
+*.keystore
+.env
+*.log
+*.db
+*.sqlite
+sonora-data/
