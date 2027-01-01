@@ -1,6 +1,7 @@
 package com.sonora.music.backend
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.sonora.music.backend.config.SonoraProperties
 import com.sonora.music.backend.service.HistoryDto
 import com.sonora.music.backend.service.LikeDto
 import com.sonora.music.backend.service.PlaybackStateDto
@@ -11,6 +12,7 @@ import com.sonora.music.backend.web.PlaylistUpsertPayload
 import com.sonora.music.backend.web.RegisterPayload
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -21,12 +23,14 @@ import org.springframework.http.MediaType
 import org.springframework.mock.web.MockMultipartFile
 import org.springframework.test.context.ActiveProfiles
 import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.header
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.request
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -45,6 +49,37 @@ class SonoraBackendIntegrationTest {
 
     @Autowired
     private lateinit var objectMapper: ObjectMapper
+
+    @Autowired
+    private lateinit var sonoraProperties: SonoraProperties
+
+    @Test
+    fun protectedEndpointsRejectUnauthenticatedAccessAndSecretsAreRedacted() {
+        mockMvc.perform(get("/api/tracks")).andExpect(status().isUnauthorized)
+        mockMvc.perform(get("/api/playlists")).andExpect(status().isUnauthorized)
+        mockMvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized)
+        mockMvc.perform(get("/api/stream/nonexistent-id")).andExpect(status().isUnauthorized)
+        mockMvc.perform(
+            post("/api/sync")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"),
+        ).andExpect(status().isUnauthorized)
+
+        val sampleProps = SonoraProperties(
+            security = SonoraProperties.SecurityProperties(jwtSecret = "top-secret-jwt-value"),
+            providers = SonoraProperties.ProvidersProperties(
+                audius = SonoraProperties.AudiusProperties(apiKey = "audius-secret-key", bearerToken = "audius-secret-bearer"),
+                jamendo = SonoraProperties.JamendoProperties(clientId = "jamendo-secret-id", clientSecret = "jamendo-secret-val"),
+            ),
+        )
+        val rendered = sampleProps.toString()
+        assertFalse(rendered.contains("top-secret-jwt-value"))
+        assertFalse(rendered.contains("audius-secret-key"))
+        assertFalse(rendered.contains("audius-secret-bearer"))
+        assertFalse(rendered.contains("jamendo-secret-id"))
+        assertFalse(rendered.contains("jamendo-secret-val"))
+        assertTrue(sonoraProperties.providers.internetArchive.baseUrl.startsWith("https://"))
+    }
 
     @Test
     fun fullEndToEndAuthUploadRangeStreamingAndCrossDeviceSync() {
@@ -98,14 +133,18 @@ class SonoraBackendIntegrationTest {
 
         val trackId = objectMapper.readTree(uploadRes.response.contentAsString).get("id").asText()
 
-        // 5. Verify HTTP Range streaming (206 Partial Content + exact byte match + 416 invalid range)
+        // 5. Verify HTTP Range streaming (206 Partial Content + async dispatch + full 200 OK + 416)
         val rangeStart = 100
         val rangeEnd = 1099
-        val rangeRes = mockMvc.perform(
+        val rangeAsync = mockMvc.perform(
             get("/api/stream/$trackId")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
                 .header(HttpHeaders.RANGE, "bytes=$rangeStart-$rangeEnd"),
         )
+            .andExpect(request().asyncStarted())
+            .andReturn()
+
+        val rangeRes = mockMvc.perform(asyncDispatch(rangeAsync))
             .andExpect(status().isPartialContent)
             .andExpect(header().string(HttpHeaders.ACCEPT_RANGES, "bytes"))
             .andExpect(header().string(HttpHeaders.CONTENT_RANGE, "bytes $rangeStart-$rangeEnd/${wavBytes.size}"))
@@ -114,6 +153,24 @@ class SonoraBackendIntegrationTest {
 
         val streamedSlice = rangeRes.response.contentAsByteArray
         assertArrayEquals(wavBytes.copyOfRange(rangeStart, rangeEnd + 1), streamedSlice)
+
+        // Full 200 OK async stream dispatch (also verifies DispatcherType.ASYNC authorization)
+        val fullAsync = mockMvc.perform(
+            get("/api/stream/$trackId")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token"),
+        )
+            .andExpect(request().asyncStarted())
+            .andReturn()
+
+        val fullRes = mockMvc.perform(asyncDispatch(fullAsync))
+            .andExpect(status().isOk)
+            .andExpect(header().string(HttpHeaders.ACCEPT_RANGES, "bytes"))
+            .andReturn()
+        assertArrayEquals(wavBytes, fullRes.response.contentAsByteArray)
+
+        // Unauthenticated stream access still rejected with 401
+        mockMvc.perform(get("/api/stream/$trackId"))
+            .andExpect(status().isUnauthorized)
 
         // Invalid range -> 416
         mockMvc.perform(

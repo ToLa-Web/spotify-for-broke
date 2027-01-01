@@ -1,0 +1,12 @@
+.gradle/
+**/build/
+.idea/
+.git/
+local.properties
+sonora-data/
+*.log
+*.db
+*.sqlite
+*.apk
+*.msi
+*.exe

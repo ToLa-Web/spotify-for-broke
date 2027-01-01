@@ -12,6 +12,7 @@ interface LocalDatabase {
     fun getTrackById(id: String): Track?
     fun getTrackByRemoteId(remoteId: String): Track?
     fun getTrackByContentHash(hash: String): Track?
+    fun getTrackByProviderAndExternalId(provider: String, externalId: String): Track?
     fun upsertTrack(track: Track)
     fun upsertTracks(tracks: List<Track>)
     fun deleteTrack(id: String)

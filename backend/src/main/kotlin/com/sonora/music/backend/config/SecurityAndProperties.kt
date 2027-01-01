@@ -2,6 +2,7 @@ package com.sonora.music.backend.config
 
 import io.jsonwebtoken.Jwts
 import io.jsonwebtoken.security.Keys
+import jakarta.servlet.DispatcherType
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -36,6 +37,7 @@ import javax.crypto.SecretKey
 data class SonoraProperties(
     val storage: StorageProperties = StorageProperties(),
     val security: SecurityProperties = SecurityProperties(),
+    val providers: ProvidersProperties = ProvidersProperties(),
 ) {
     data class StorageProperties(
         val mediaDir: String = "./sonora-data/media",
@@ -45,6 +47,43 @@ data class SonoraProperties(
     data class SecurityProperties(
         val jwtSecret: String = "sonora-personal-music-streaming-jwt-secret-key-change-in-production-2026!",
         val jwtExpirationMs: Long = 2_592_000_000L,
+    ) {
+        override fun toString(): String =
+            "SecurityProperties(jwtSecret=[REDACTED], jwtExpirationMs=$jwtExpirationMs)"
+    }
+
+    data class ProvidersProperties(
+        val audius: AudiusProperties = AudiusProperties(),
+        val jamendo: JamendoProperties = JamendoProperties(),
+        val internetArchive: InternetArchiveProperties = InternetArchiveProperties(),
+    )
+
+    data class AudiusProperties(
+        val appName: String = "Sonora",
+        val apiKey: String = "",
+        val bearerToken: String = "",
+        val baseUrl: String = "https://api.audius.co",
+    ) {
+        val isConfigured: Boolean get() = apiKey.isNotBlank() || bearerToken.isNotBlank()
+
+        override fun toString(): String =
+            "AudiusProperties(appName=$appName, apiKey=[REDACTED], bearerToken=[REDACTED], baseUrl=$baseUrl)"
+    }
+
+    data class JamendoProperties(
+        val clientId: String = "",
+        val clientSecret: String = "",
+        val baseUrl: String = "https://api.jamendo.com/v3.0",
+    ) {
+        val isConfigured: Boolean get() = clientId.isNotBlank()
+
+        override fun toString(): String =
+            "JamendoProperties(clientId=[REDACTED], clientSecret=[REDACTED], baseUrl=$baseUrl)"
+    }
+
+    data class InternetArchiveProperties(
+        val baseUrl: String = "https://archive.org",
+        val userAgent: String = "Sonora/1.0 (personal music player)",
     )
 }
 
@@ -151,6 +190,7 @@ class SecurityConfig(
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .exceptionHandling { it.authenticationEntryPoint(HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)) }
             .authorizeHttpRequests { auth ->
+                auth.dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
                 auth.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 auth.requestMatchers("/api/health", "/api/auth/register", "/api/auth/login").permitAll()
                 auth.anyRequest().authenticated()

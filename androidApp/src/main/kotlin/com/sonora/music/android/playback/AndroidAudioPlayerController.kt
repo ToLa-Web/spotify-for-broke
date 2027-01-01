@@ -48,6 +48,8 @@ class AndroidAudioPlayerController(
         val startPositionMs: Long,
         val autoPlay: Boolean,
         val coverArtBytes: ByteArray?,
+        val resolvedStreamUrl: String?,
+        val requestHeaders: Map<String, String>,
     )
 
     private val playerListener = object : Player.Listener {
@@ -118,7 +120,7 @@ class AndroidAudioPlayerController(
     }
 
     override fun updateAuthContext(serverUrl: String, accessToken: String?) {
-        SonoraStreamAuthHolder.setAccessToken(accessToken)
+        SonoraStreamAuthHolder.setAuthContext(serverUrl, accessToken)
     }
 
     override fun loadTrack(
@@ -126,9 +128,18 @@ class AndroidAudioPlayerController(
         startPositionMs: Long,
         autoPlay: Boolean,
         coverArtBytes: ByteArray?,
+        resolvedStreamUrl: String?,
+        requestHeaders: Map<String, String>,
     ) {
         scope.launch {
-            val req = PendingLoad(track, startPositionMs, autoPlay, coverArtBytes)
+            val req = PendingLoad(
+                track = track,
+                startPositionMs = startPositionMs,
+                autoPlay = autoPlay,
+                coverArtBytes = coverArtBytes,
+                resolvedStreamUrl = resolvedStreamUrl,
+                requestHeaders = requestHeaders,
+            )
             val controller = mediaController
             if (controller == null) {
                 pendingLoad = req
@@ -140,10 +151,16 @@ class AndroidAudioPlayerController(
     }
 
     private fun applyLoad(controller: MediaController, req: PendingLoad) {
-        val uri = resolvePlayableUri(req.track)
+        val uri = resolvePlayableUri(req.track, req.resolvedStreamUrl)
         if (uri == null) {
             _events.tryEmit(PlayerEngineEvent.Error("Audio source unavailable for \"${req.track.title}\""))
             return
+        }
+
+        if (req.track.isExternal) {
+            SonoraStreamAuthHolder.setExternalStreamHeaders(uri.toString(), req.requestHeaders)
+        } else {
+            SonoraStreamAuthHolder.setExternalStreamHeaders(null, emptyMap())
         }
 
         val metadataBuilder = MediaMetadata.Builder()
@@ -172,7 +189,17 @@ class AndroidAudioPlayerController(
         }
     }
 
-    private fun resolvePlayableUri(track: Track): Uri? {
+    internal fun resolvePlayableUri(track: Track, resolvedStreamUrl: String? = null): Uri? {
+        if (track.isExternal) {
+            val externalUrl = resolvedStreamUrl?.trim()
+            return if (!externalUrl.isNullOrBlank() &&
+                (externalUrl.startsWith("http://", ignoreCase = true) || externalUrl.startsWith("https://", ignoreCase = true))
+            ) {
+                Uri.parse(externalUrl)
+            } else {
+                null
+            }
+        }
         val local = track.localUri
         if (track.sourceType == AudioSourceType.LOCAL && !local.isNullOrBlank()) {
             return if (local.startsWith("content://") || local.startsWith("file://")) {
@@ -181,7 +208,7 @@ class AndroidAudioPlayerController(
                 Uri.fromFile(File(local))
             }
         }
-        val stream = track.streamUrl
+        val stream = resolvedStreamUrl?.takeIf { it.isNotBlank() } ?: track.streamUrl
         if (!stream.isNullOrBlank()) return Uri.parse(stream)
         if (!local.isNullOrBlank()) return Uri.parse(local)
         return null

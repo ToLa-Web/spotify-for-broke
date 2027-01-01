@@ -2,8 +2,15 @@ package com.sonora.music.backend.domain
 
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
+import jakarta.persistence.EnumType
+import jakarta.persistence.Enumerated
 import jakarta.persistence.Id
 import jakarta.persistence.Table
+
+enum class TrackSourceType {
+    LOCAL,
+    EXTERNAL,
+}
 
 @Entity
 @Table(name = "users")
@@ -74,8 +81,8 @@ class TrackEntity(
     @Column(name = "sample_rate_hz", nullable = false)
     var sampleRateHz: Int = 44100,
 
-    @Column(name = "file_path", nullable = false, length = 1024)
-    var filePath: String,
+    @Column(name = "file_path", nullable = true, length = 1024)
+    var filePath: String? = null,
 
     @Column(name = "file_size_bytes", nullable = false)
     var fileSizeBytes: Long = 0L,
@@ -85,6 +92,25 @@ class TrackEntity(
 
     @Column(name = "cover_art_path", length = 1024)
     var coverArtPath: String? = null,
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source_type", nullable = false, length = 16)
+    var sourceType: TrackSourceType = TrackSourceType.LOCAL,
+
+    @Column(name = "provider", length = 32)
+    var provider: String? = null,
+
+    @Column(name = "external_id", length = 512)
+    var externalId: String? = null,
+
+    @Column(name = "external_artwork_url", length = 2048)
+    var externalArtworkUrl: String? = null,
+
+    @Column(name = "external_page_url", length = 1024)
+    var externalPageUrl: String? = null,
+
+    @Column(name = "license_info", length = 1000)
+    var licenseInfo: String? = null,
 
     @Column(name = "added_at", nullable = false)
     var addedAt: Long,

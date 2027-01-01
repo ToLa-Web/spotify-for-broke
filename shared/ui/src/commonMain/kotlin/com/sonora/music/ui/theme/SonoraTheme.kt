@@ -7,43 +7,91 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 
+/**
+ * Sonora Design System — restrained, editorial dark palette inspired by
+ * Apple Music's clean typography and Spotify's spacious discovery craft,
+ * retaining Sonora's signature subtle Aurora Teal & Electric Violet accents.
+ */
 object SonoraColors {
+    // Core dark canvas & elevation surfaces
     val ObsidianBg = Color(0xFF0A0B0F)
-    val SurfaceDark = Color(0xFF11131B)
-    val SurfaceElevated = Color(0xFF171A25)
-    val SurfaceCard = Color(0xFF1D2130)
-    val SurfaceHighlight = Color(0xFF262B3E)
-    val SidebarBg = Color(0xFF0D0F16)
+    val SurfaceDark = Color(0xFF0F1117)
+    val SidebarBg = Color(0xFF0C0E13)
+    val PlayerBarBg = Color(0xFF0E1016)
+    val SurfaceElevated = Color(0xFF151822)
+    val SurfaceCard = Color(0xFF1A1E2A)
+    val SurfaceHighlight = Color(0xFF252A3B)
 
+    // Subtle translucent interaction states (preferred over heavy opaque boxes)
+    val HoverOverlay = Color(0x10FFFFFF)
+    val HoverCard = Color(0x14FFFFFF)
+    val ActiveOverlay = Color(0x18FFFFFF)
+    val SubtleBorder = Color(0x14FFFFFF)
+    val Divider = Color(0x12FFFFFF)
+
+    // Restrained brand accents
     val AuroraTeal = Color(0xFF00D4AA)
-    val AuroraTealBright = Color(0xFF33F0C8)
-    val AuroraTealDim = Color(0xFF0A3A33)
-    val ElectricViolet = Color(0xFF7C6CFF)
+    val AuroraTealBright = Color(0xFF3CE8C5)
+    val AuroraTealDim = Color(0x1F00D4AA)
+    val ElectricViolet = Color(0xFF8B7BFF)
+    val AudiusAccent = Color(0xFFA974FF)
+    val JamendoAccent = Color(0xFF2ED9C3)
     val RoseHeart = Color(0xFFFF4D79)
-    val AmberBadge = Color(0xFFFFB84D)
+    val AmberBadge = Color(0xFFF5B759)
 
+    // High-contrast readable ink scale
     val TextPrimary = Color(0xFFF5F7FB)
-    val TextSecondary = Color(0xFFA2AAC0)
-    val TextMuted = Color(0xFF6B738C)
-    val Divider = Color(0xFF232738)
-    val ErrorRed = Color(0xFFFF5E6C)
+    val TextSecondary = Color(0xFFA4ACBF)
+    val TextMuted = Color(0xFF6B738A)
+    val ErrorRed = Color(0xFFFF6470)
 
     private val fallbackPalettes = listOf(
-        Color(0xFF0D5C63) to Color(0xFF1B2A4A),
-        Color(0xFF4A2C7A) to Color(0xFF171D3B),
-        Color(0xFF1D4E89) to Color(0xFF0E1D33),
-        Color(0xFF7A2848) to Color(0xFF1E162B),
-        Color(0xFF1B5E4B) to Color(0xFF111C28),
-        Color(0xFF6C4A1D) to Color(0xFF1E191B),
+        Color(0xFF124E59) to Color(0xFF151D33),
+        Color(0xFF42296B) to Color(0xFF14182D),
+        Color(0xFF1B4478) to Color(0xFF0E182B),
+        Color(0xFF6B2442) to Color(0xFF191324),
+        Color(0xFF175243) to Color(0xFF101924),
+        Color(0xFF5F411C) to Color(0xFF191619),
     )
 
     fun gradientForSeed(seed: String): Pair<Color, Color> {
         val idx = abs(seed.hashCode()) % fallbackPalettes.size
         return fallbackPalettes[idx]
     }
+}
+
+object SonoraSpacing {
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
+    val xl = 24.dp
+    val xxl = 32.dp
+    val sectionGap = 32.dp
+    val pageHorizontalDesktop = 32.dp
+    val pageHorizontalCompact = 18.dp
+}
+
+object SonoraRadii {
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
+    val xl = 22.dp
+    val pill = 999.dp
+}
+
+object SonoraSizes {
+    val sidebarWidth = 244.dp
+    val playerBarHeight = 84.dp
+    val queuePanelWidth = 340.dp
+    val contentMaxWidth = 1520.dp
+    val trackRowArtwork = 46.dp
+    val touchMin = 44.dp
 }
 
 private val SonoraDarkColorScheme = darkColorScheme(
@@ -59,37 +107,45 @@ private val SonoraDarkColorScheme = darkColorScheme(
     onSurface = SonoraColors.TextPrimary,
     surfaceVariant = SonoraColors.SurfaceCard,
     onSurfaceVariant = SonoraColors.TextSecondary,
-    outline = SonoraColors.Divider,
+    outline = SonoraColors.SubtleBorder,
     error = SonoraColors.ErrorRed,
     onError = Color.White,
 )
 
 private val SonoraTypography = Typography(
+    displaySmall = TextStyle(
+        fontSize = 34.sp,
+        lineHeight = 40.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.8).sp,
+    ),
     headlineLarge = TextStyle(
         fontSize = 28.sp,
         lineHeight = 34.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.5).sp,
+        letterSpacing = (-0.6).sp,
     ),
     headlineMedium = TextStyle(
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
+        fontSize = 21.sp,
+        lineHeight = 27.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.3).sp,
+        letterSpacing = (-0.35).sp,
     ),
     titleLarge = TextStyle(
-        fontSize = 18.sp,
-        lineHeight = 24.sp,
+        fontSize = 17.sp,
+        lineHeight = 23.sp,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.2).sp,
     ),
     titleMedium = TextStyle(
-        fontSize = 15.sp,
+        fontSize = 14.5.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.1).sp,
     ),
     bodyLarge = TextStyle(
-        fontSize = 15.sp,
-        lineHeight = 21.sp,
+        fontSize = 14.5.sp,
+        lineHeight = 20.sp,
         fontWeight = FontWeight.Normal,
     ),
     bodyMedium = TextStyle(
@@ -100,13 +156,13 @@ private val SonoraTypography = Typography(
     labelLarge = TextStyle(
         fontSize = 13.sp,
         lineHeight = 18.sp,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
     ),
     labelSmall = TextStyle(
         fontSize = 11.sp,
         lineHeight = 14.sp,
         fontWeight = FontWeight.Medium,
-        letterSpacing = 0.3.sp,
+        letterSpacing = 0.4.sp,
     ),
 )
 

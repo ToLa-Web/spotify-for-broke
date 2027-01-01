@@ -9,10 +9,15 @@ import kotlinx.coroutines.flow.asSharedFlow
 import java.util.concurrent.atomic.AtomicReference
 
 class DesktopAudioPlayerController : AudioPlayerController {
+    private data class AuthContext(
+        val serverUrl: String = "",
+        val accessToken: String? = null,
+    )
+
     private val _events = MutableSharedFlow<PlayerEngineEvent>(extraBufferCapacity = 64)
     override val events: Flow<PlayerEngineEvent> = _events.asSharedFlow()
 
-    private val accessTokenRef = AtomicReference<String?>(null)
+    private val authContextRef = AtomicReference(AuthContext())
 
     private val engine = JvmAudioEngine(
         onPositionUpdate = { pos, dur -> _events.tryEmit(PlayerEngineEvent.PositionUpdate(pos, dur)) },
@@ -23,7 +28,12 @@ class DesktopAudioPlayerController : AudioPlayerController {
     )
 
     override fun updateAuthContext(serverUrl: String, accessToken: String?) {
-        accessTokenRef.set(accessToken)
+        authContextRef.set(
+            AuthContext(
+                serverUrl = serverUrl.trim(),
+                accessToken = accessToken?.trim()?.takeIf { it.isNotEmpty() },
+            ),
+        )
     }
 
     override fun loadTrack(
@@ -31,15 +41,42 @@ class DesktopAudioPlayerController : AudioPlayerController {
         startPositionMs: Long,
         autoPlay: Boolean,
         coverArtBytes: ByteArray?,
+        resolvedStreamUrl: String?,
+        requestHeaders: Map<String, String>,
     ) {
+        val auth = authContextRef.get()
+        if (track.isExternal) {
+            val externalUrl = resolvedStreamUrl?.trim()
+            if (externalUrl.isNullOrBlank() ||
+                (!externalUrl.startsWith("http://", ignoreCase = true) && !externalUrl.startsWith("https://", ignoreCase = true))
+            ) {
+                _events.tryEmit(PlayerEngineEvent.Error("External stream URL unavailable for \"${track.title}\""))
+                return
+            }
+            engine.load(
+                localPath = null,
+                streamUrl = externalUrl,
+                backendServerUrl = auth.serverUrl,
+                authToken = auth.accessToken,
+                format = track.format,
+                knownDurationMs = track.durationMs,
+                startPositionMs = startPositionMs,
+                autoPlay = autoPlay,
+                requestHeaders = requestHeaders,
+            )
+            return
+        }
+
         engine.load(
             localPath = track.localUri,
-            streamUrl = track.streamUrl,
-            authToken = accessTokenRef.get(),
+            streamUrl = resolvedStreamUrl?.takeIf { it.isNotBlank() } ?: track.streamUrl,
+            backendServerUrl = auth.serverUrl,
+            authToken = auth.accessToken,
             format = track.format,
             knownDurationMs = track.durationMs,
             startPositionMs = startPositionMs,
             autoPlay = autoPlay,
+            requestHeaders = requestHeaders,
         )
     }
 

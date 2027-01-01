@@ -46,12 +46,24 @@ class AndroidLocalDatabase(
                 cover_art_path TEXT,
                 content_hash TEXT,
                 file_size_bytes INTEGER NOT NULL,
-                added_at INTEGER NOT NULL
+                added_at INTEGER NOT NULL,
+                provider TEXT,
+                external_id TEXT,
+                external_artwork_url TEXT,
+                external_page_url TEXT,
+                license_info TEXT
             )
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX idx_tracks_remote_id ON tracks(remote_id)")
         db.execSQL("CREATE INDEX idx_tracks_content_hash ON tracks(content_hash)")
+        db.execSQL(
+            """
+            CREATE UNIQUE INDEX idx_tracks_provider_external
+                ON tracks(provider, external_id)
+                WHERE provider IS NOT NULL AND external_id IS NOT NULL
+            """.trimIndent(),
+        )
 
         db.execSQL(
             """
@@ -106,7 +118,45 @@ class AndroidLocalDatabase(
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            migrateV1ToV2(db)
+        }
+    }
+
+    private fun migrateV1ToV2(db: SQLiteDatabase) {
+        val existingColumns = HashSet<String>()
+        db.rawQuery("PRAGMA table_info(tracks)", null).use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIndex >= 0) {
+                    existingColumns.add(cursor.getString(nameIndex).lowercase())
+                }
+            }
+        }
+
+        val v2Columns = listOf(
+            "provider" to "TEXT",
+            "external_id" to "TEXT",
+            "external_artwork_url" to "TEXT",
+            "external_page_url" to "TEXT",
+            "license_info" to "TEXT",
+        )
+        for ((column, definition) in v2Columns) {
+            if (column !in existingColumns) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN $column $definition")
+            }
+        }
+
+        db.execSQL("UPDATE tracks SET source_type = 'PERSONAL_SERVER' WHERE source_type = 'REMOTE'")
+        db.execSQL(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_provider_external
+                ON tracks(provider, external_id)
+                WHERE provider IS NOT NULL AND external_id IS NOT NULL
+            """.trimIndent(),
+        )
+    }
 
     @Synchronized
     override fun getAllTracks(): List<Track> {
@@ -134,6 +184,19 @@ class AndroidLocalDatabase(
     @Synchronized
     override fun getTrackByContentHash(hash: String): Track? {
         readableDatabase.rawQuery("SELECT * FROM tracks WHERE content_hash = ? LIMIT 1", arrayOf(hash)).use { c ->
+            return if (c.moveToFirst()) c.toTrack() else null
+        }
+    }
+
+    @Synchronized
+    override fun getTrackByProviderAndExternalId(provider: String, externalId: String): Track? {
+        val normalizedProvider = provider.trim().lowercase()
+        val normalizedExternalId = externalId.trim()
+        if (normalizedProvider.isEmpty() || normalizedExternalId.isEmpty()) return null
+        readableDatabase.rawQuery(
+            "SELECT * FROM tracks WHERE lower(provider) = ? AND external_id = ? LIMIT 1",
+            arrayOf(normalizedProvider, normalizedExternalId),
+        ).use { c ->
             return if (c.moveToFirst()) c.toTrack() else null
         }
     }
@@ -317,6 +380,9 @@ class AndroidLocalDatabase(
     }
 
     private fun Track.toContentValues(): ContentValues = ContentValues().apply {
+        val normalizedSource = sourceType.normalized()
+        val effectiveStreamUrl = if (isExternal) null else streamUrl
+        val normalizedProvider = effectiveProviderId
         put("id", id)
         if (remoteId != null) put("remote_id", remoteId) else putNull("remote_id")
         put("title", title)
@@ -330,37 +396,57 @@ class AndroidLocalDatabase(
         put("format", format.name)
         put("bitrate_kbps", bitrateKbps)
         put("sample_rate_hz", sampleRateHz)
-        put("source_type", sourceType.name)
-        if (localUri != null) put("local_uri", localUri) else putNull("local_uri")
-        if (streamUrl != null) put("stream_url", streamUrl) else putNull("stream_url")
+        put("source_type", normalizedSource.name)
+        if (localUri != null && !isExternal) put("local_uri", localUri) else putNull("local_uri")
+        if (effectiveStreamUrl != null) put("stream_url", effectiveStreamUrl) else putNull("stream_url")
         if (coverArtPath != null) put("cover_art_path", coverArtPath) else putNull("cover_art_path")
         if (contentHash != null) put("content_hash", contentHash) else putNull("content_hash")
         put("file_size_bytes", fileSizeBytes)
         put("added_at", addedAt)
+        if (normalizedProvider != null) put("provider", normalizedProvider) else putNull("provider")
+        if (externalId != null) put("external_id", externalId) else putNull("external_id")
+        if (externalArtworkUrl != null) put("external_artwork_url", externalArtworkUrl) else putNull("external_artwork_url")
+        if (externalPageUrl != null) put("external_page_url", externalPageUrl) else putNull("external_page_url")
+        if (licenseInfo != null) put("license_info", licenseInfo) else putNull("license_info")
     }
 
-    private fun Cursor.toTrack(): Track = Track(
-        id = getString(getColumnIndexOrThrow("id")),
-        remoteId = getStringOrNull("remote_id"),
-        title = getString(getColumnIndexOrThrow("title")),
-        artist = getString(getColumnIndexOrThrow("artist")),
-        album = getString(getColumnIndexOrThrow("album")),
-        albumArtist = getString(getColumnIndexOrThrow("album_artist")),
-        genre = getString(getColumnIndexOrThrow("genre")),
-        trackNumber = getInt(getColumnIndexOrThrow("track_number")),
-        year = getInt(getColumnIndexOrThrow("release_year")),
-        durationMs = getLong(getColumnIndexOrThrow("duration_ms")),
-        format = runCatching { AudioFormat.valueOf(getString(getColumnIndexOrThrow("format"))) }.getOrDefault(AudioFormat.MP3),
-        bitrateKbps = getInt(getColumnIndexOrThrow("bitrate_kbps")),
-        sampleRateHz = getInt(getColumnIndexOrThrow("sample_rate_hz")),
-        sourceType = runCatching { AudioSourceType.valueOf(getString(getColumnIndexOrThrow("source_type"))) }.getOrDefault(AudioSourceType.LOCAL),
-        localUri = getStringOrNull("local_uri"),
-        streamUrl = getStringOrNull("stream_url"),
-        coverArtPath = getStringOrNull("cover_art_path"),
-        contentHash = getStringOrNull("content_hash"),
-        fileSizeBytes = getLong(getColumnIndexOrThrow("file_size_bytes")),
-        addedAt = getLong(getColumnIndexOrThrow("added_at")),
-    )
+    private fun Cursor.toTrack(): Track {
+        val providerValue = getStringOrNullIfPresent("provider")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val externalIdValue = getStringOrNullIfPresent("external_id")?.trim()?.takeIf { it.isNotEmpty() }
+        val externalArtworkValue = getStringOrNullIfPresent("external_artwork_url")?.trim()?.takeIf { it.isNotEmpty() }
+        val sourceTypeValue = AudioSourceType.fromStoredValue(
+            raw = getString(getColumnIndexOrThrow("source_type")),
+            provider = providerValue,
+        )
+        val storedCover = getStringOrNull("cover_art_path")
+        return Track(
+            id = getString(getColumnIndexOrThrow("id")),
+            remoteId = getStringOrNull("remote_id"),
+            title = getString(getColumnIndexOrThrow("title")),
+            artist = getString(getColumnIndexOrThrow("artist")),
+            album = getString(getColumnIndexOrThrow("album")),
+            albumArtist = getString(getColumnIndexOrThrow("album_artist")),
+            genre = getString(getColumnIndexOrThrow("genre")),
+            trackNumber = getInt(getColumnIndexOrThrow("track_number")),
+            year = getInt(getColumnIndexOrThrow("release_year")),
+            durationMs = getLong(getColumnIndexOrThrow("duration_ms")),
+            format = runCatching { AudioFormat.valueOf(getString(getColumnIndexOrThrow("format"))) }.getOrDefault(AudioFormat.MP3),
+            bitrateKbps = getInt(getColumnIndexOrThrow("bitrate_kbps")),
+            sampleRateHz = getInt(getColumnIndexOrThrow("sample_rate_hz")),
+            sourceType = sourceTypeValue,
+            localUri = if (sourceTypeValue.isExternal) null else getStringOrNull("local_uri"),
+            streamUrl = if (sourceTypeValue.isExternal) null else getStringOrNull("stream_url"),
+            coverArtPath = storedCover ?: externalArtworkValue,
+            contentHash = getStringOrNull("content_hash"),
+            fileSizeBytes = getLong(getColumnIndexOrThrow("file_size_bytes")),
+            addedAt = getLong(getColumnIndexOrThrow("added_at")),
+            provider = providerValue,
+            externalId = externalIdValue,
+            externalArtworkUrl = externalArtworkValue,
+            externalPageUrl = getStringOrNullIfPresent("external_page_url"),
+            licenseInfo = getStringOrNullIfPresent("license_info"),
+        )
+    }
 
     private fun Cursor.toPlaylist(): Playlist {
         val idsJson = getString(getColumnIndexOrThrow("track_ids_json"))
@@ -382,7 +468,12 @@ class AndroidLocalDatabase(
         return if (isNull(idx)) null else getString(idx)
     }
 
+    private fun Cursor.getStringOrNullIfPresent(column: String): String? {
+        val idx = getColumnIndex(column)
+        return if (idx < 0 || isNull(idx)) null else getString(idx)
+    }
+
     companion object {
-        private const val DB_VERSION = 1
+        internal const val DB_VERSION = 2
     }
 }

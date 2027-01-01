@@ -121,7 +121,7 @@ fun main() = application {
                 }
                 Key.L -> {
                     container.playbackCoordinator.snapshot.value.currentTrack?.let {
-                        uiController.toggleLikeAndAutoSync(it.id)
+                        uiController.toggleLikeTrack(it)
                     }
                     true
                 }
@@ -137,6 +137,10 @@ fun main() = application {
             }
         },
     ) {
+        androidx.compose.runtime.LaunchedEffect(window) {
+            window.minimumSize = java.awt.Dimension(960, 640)
+            window.background = java.awt.Color(0x0A, 0x0B, 0x0F)
+        }
         val callbacks = remember {
             PlatformUiCallbacks(
                 isDesktop = true,

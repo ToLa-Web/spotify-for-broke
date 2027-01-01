@@ -199,9 +199,21 @@ class QueueManager(
         currentIndex = 0
     }
 
-    fun updateTrackMetadata(updatedById: Map<String, Track>) {
-        activeQueue = activeQueue.map { updatedById[it.id] ?: it }.toMutableList()
-        originalQueue = originalQueue.map { updatedById[it.id] ?: it }.toMutableList()
+    fun updateTrackMetadata(
+        updatedById: Map<String, Track>,
+        updatedByExternalKey: Map<Pair<String, String>, Track> = emptyMap(),
+    ) {
+        fun resolve(track: Track): Track {
+            updatedById[track.id]?.let { return it }
+            val prov = track.effectiveProviderId
+            val extId = track.externalId
+            if (prov != null && !extId.isNullOrBlank()) {
+                updatedByExternalKey[prov to extId]?.let { return it }
+            }
+            return track
+        }
+        activeQueue = activeQueue.map(::resolve).toMutableList()
+        originalQueue = originalQueue.map(::resolve).toMutableList()
     }
 }
 

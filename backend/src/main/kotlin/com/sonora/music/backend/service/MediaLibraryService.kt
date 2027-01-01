@@ -2,6 +2,7 @@ package com.sonora.music.backend.service
 
 import com.sonora.music.backend.config.SonoraProperties
 import com.sonora.music.backend.domain.TrackEntity
+import com.sonora.music.backend.domain.TrackSourceType
 import com.sonora.music.backend.repository.TrackRepository
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
@@ -36,6 +37,12 @@ data class TrackDto(
     val contentHash: String?,
     val hasCoverArt: Boolean,
     val addedAt: Long,
+    val sourceType: String = TrackSourceType.LOCAL.name,
+    val provider: String? = null,
+    val externalId: String? = null,
+    val externalArtworkUrl: String? = null,
+    val externalPageUrl: String? = null,
+    val licenseInfo: String? = null,
 )
 
 data class ScanResultDto(
@@ -67,7 +74,8 @@ class MediaLibraryService(
                 it.title.lowercase().contains(q) ||
                     it.artist.lowercase().contains(q) ||
                     it.album.lowercase().contains(q) ||
-                    it.genre.lowercase().contains(q)
+                    it.genre.lowercase().contains(q) ||
+                    (it.provider?.lowercase()?.contains(q) == true)
             }
         }
         return filtered.map { it.toDto() }
@@ -250,6 +258,8 @@ class MediaLibraryService(
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+    fun toTrackDto(entity: TrackEntity): TrackDto = entity.toDto()
+
     fun TrackEntity.toDto(): TrackDto = TrackDto(
         id = id,
         title = title,
@@ -265,8 +275,14 @@ class MediaLibraryService(
         sampleRateHz = sampleRateHz,
         fileSizeBytes = fileSizeBytes,
         contentHash = contentHash,
-        hasCoverArt = !coverArtPath.isNullOrBlank() && File(coverArtPath!!).exists(),
+        hasCoverArt = sourceType == TrackSourceType.LOCAL && !coverArtPath.isNullOrBlank() && File(coverArtPath!!).exists(),
         addedAt = addedAt,
+        sourceType = sourceType.name,
+        provider = provider,
+        externalId = externalId,
+        externalArtworkUrl = externalArtworkUrl,
+        externalPageUrl = externalPageUrl,
+        licenseInfo = licenseInfo,
     )
 
     companion object {

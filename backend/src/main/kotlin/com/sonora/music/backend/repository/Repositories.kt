@@ -5,6 +5,7 @@ import com.sonora.music.backend.domain.PlaybackHistoryEntity
 import com.sonora.music.backend.domain.PlaybackStateEntity
 import com.sonora.music.backend.domain.PlaylistEntity
 import com.sonora.music.backend.domain.TrackEntity
+import com.sonora.music.backend.domain.TrackSourceType
 import com.sonora.music.backend.domain.UserEntity
 import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.JpaRepository
@@ -18,9 +19,11 @@ interface UserRepository : JpaRepository<UserEntity, String> {
 
 interface TrackRepository : JpaRepository<TrackEntity, String> {
     fun findAllByOwnerIdOrderByAddedAtDesc(ownerId: String): List<TrackEntity>
+    fun findAllByOwnerIdAndSourceTypeOrderByAddedAtDesc(ownerId: String, sourceType: TrackSourceType): List<TrackEntity>
     fun findByIdAndOwnerId(id: String, ownerId: String): TrackEntity?
     fun findByOwnerIdAndFilePath(ownerId: String, filePath: String): TrackEntity?
     fun findByOwnerIdAndContentHash(ownerId: String, contentHash: String): TrackEntity?
+    fun findByOwnerIdAndProviderAndExternalId(ownerId: String, provider: String, externalId: String): TrackEntity?
 }
 
 interface PlaylistRepository : JpaRepository<PlaylistEntity, String> {

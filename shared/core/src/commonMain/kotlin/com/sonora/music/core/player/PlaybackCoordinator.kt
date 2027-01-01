@@ -1,9 +1,12 @@
 package com.sonora.music.core.player
 
+import com.sonora.music.core.catalog.CatalogRepository
 import com.sonora.music.core.library.LibraryRepository
+import com.sonora.music.core.model.AudioFormat
 import com.sonora.music.core.model.PersistedPlaybackState
 import com.sonora.music.core.model.PlaybackSnapshot
 import com.sonora.music.core.model.RepeatMode
+import com.sonora.music.core.model.ResolvedStream
 import com.sonora.music.core.model.Track
 import com.sonora.music.core.platform.currentTimeMillis
 import com.sonora.music.core.platform.readLocalFileBytes
@@ -11,6 +14,7 @@ import com.sonora.music.core.storage.LocalDatabase
 import com.sonora.music.core.storage.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +30,7 @@ class PlaybackCoordinator(
     private val coverArtLoader: suspend (Track) -> ByteArray? = { track ->
         track.coverArtPath?.let { readLocalFileBytes(it) }
     },
+    private val streamUrlResolver: (suspend (Track) -> Result<ResolvedStream>)? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
     private val queueManager = QueueManager()
@@ -35,6 +40,8 @@ class PlaybackCoordinator(
     private var lastSavedPositionAtMs: Long = 0L
     private var preMuteVolume: Float = 0.85f
     private var currentLoadedTrackId: String? = null
+    private var activeLoadJob: Job? = null
+    private var loadGeneration: Long = 0L
 
     init {
         val session = settingsStore.loadSession()
@@ -108,11 +115,21 @@ class PlaybackCoordinator(
         scope.launch {
             libraryRepository.tracks.collect { allTracks ->
                 if (allTracks.isEmpty()) return@collect
+                val previousCurrentId = queueManager.currentTrack?.id
                 val byId = allTracks.associateBy { it.id }
-                queueManager.updateTrackMetadata(byId)
+                val byExternalKey = allTracks.mapNotNull { t ->
+                    val prov = t.effectiveProviderId
+                    val extId = t.externalId
+                    if (prov != null && !extId.isNullOrBlank()) (prov to extId) to t else null
+                }.toMap()
+                queueManager.updateTrackMetadata(byId, byExternalKey)
+                val updatedCurrent = queueManager.currentTrack
+                if (previousCurrentId != null && updatedCurrent != null && currentLoadedTrackId == previousCurrentId) {
+                    currentLoadedTrackId = updatedCurrent.id
+                }
                 _snapshot.update { current ->
                     current.copy(
-                        currentTrack = queueManager.currentTrack,
+                        currentTrack = updatedCurrent,
                         queue = queueManager.queue,
                         currentIndex = queueManager.currentIndex,
                     )
@@ -154,15 +171,24 @@ class PlaybackCoordinator(
             isMuted = volume == 0f,
         )
         if (restoredTrack != null) {
-            currentLoadedTrackId = restoredTrack.id
-            scope.launch {
-                val art = runCatching { coverArtLoader(restoredTrack) }.getOrNull()
-                playerController.loadTrack(
-                    track = restoredTrack,
-                    startPositionMs = saved.positionMs.coerceAtLeast(0L),
-                    autoPlay = false,
-                    coverArtBytes = art,
-                )
+            if (restoredTrack.isExternal) {
+                // Defer external CDN URL resolution until the user actually resumes playback
+                // so startup stays offline-safe and never holds an expired CDN link.
+                currentLoadedTrackId = null
+            } else {
+                currentLoadedTrackId = restoredTrack.id
+                val myGen = ++loadGeneration
+                activeLoadJob?.cancel()
+                activeLoadJob = scope.launch {
+                    val art = runCatching { coverArtLoader(restoredTrack) }.getOrNull()
+                    if (myGen != loadGeneration) return@launch
+                    playerController.loadTrack(
+                        track = restoredTrack,
+                        startPositionMs = saved.positionMs.coerceAtLeast(0L),
+                        autoPlay = false,
+                        coverArtBytes = art,
+                    )
+                }
             }
         }
     }
@@ -219,9 +245,13 @@ class PlaybackCoordinator(
     }
 
     fun pause() {
-        if (_snapshot.value.isPlaying) {
+        if (_snapshot.value.isPlaying || _snapshot.value.isBuffering) {
+            if (currentLoadedTrackId == null) {
+                loadGeneration++
+                activeLoadJob?.cancel()
+            }
             playerController.pause()
-            _snapshot.update { it.copy(isPlaying = false) }
+            _snapshot.update { it.copy(isPlaying = false, isBuffering = false) }
             persistPlaybackState()
         }
     }
@@ -366,7 +396,10 @@ class PlaybackCoordinator(
     }
 
     private fun loadAndStartTrack(track: Track, startPositionMs: Long, autoPlay: Boolean) {
-        currentLoadedTrackId = track.id
+        val myGen = ++loadGeneration
+        activeLoadJob?.cancel()
+        currentLoadedTrackId = if (track.isExternal) null else track.id
+
         _snapshot.update {
             it.copy(
                 currentTrack = track,
@@ -379,18 +412,113 @@ class PlaybackCoordinator(
                 error = null,
             )
         }
-        if (autoPlay) {
+        if (autoPlay && (!track.isExternal || database.getTrackById(track.id) != null)) {
             libraryRepository.recordPlay(track.id)
         }
         persistPlaybackState()
-        scope.launch {
-            val art = runCatching { coverArtLoader(track) }.getOrNull()
-            playerController.loadTrack(
-                track = track,
-                startPositionMs = startPositionMs,
-                autoPlay = autoPlay,
-                coverArtBytes = art,
-            )
+
+        activeLoadJob = scope.launch {
+            if (track.isExternal) {
+                val resolver = streamUrlResolver
+                if (resolver == null) {
+                    if (myGen == loadGeneration) {
+                        currentLoadedTrackId = null
+                        _snapshot.update {
+                            it.copy(
+                                isPlaying = false,
+                                isBuffering = false,
+                                error = "Online stream resolver is not configured",
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
+                val resolved = resolver(track).getOrElse { err ->
+                    if (myGen == loadGeneration) {
+                        currentLoadedTrackId = null
+                        _snapshot.update {
+                            it.copy(
+                                isPlaying = false,
+                                isBuffering = false,
+                                error = err.message ?: "Unable to resolve stream URL for \"${track.title}\"",
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
+                if (myGen != loadGeneration) return@launch
+
+                // Verify stream identity matches the exact track the user selected (never play a mismatched track)
+                val expectedProvider = track.effectiveProviderId
+                val expectedExternalId = track.externalId?.trim()
+                val providerMatches = expectedProvider == null ||
+                    resolved.provider.equals(expectedProvider, ignoreCase = true)
+                val idMatches = expectedExternalId.isNullOrEmpty() ||
+                    resolved.externalId == expectedExternalId ||
+                    (expectedProvider == "internet_archive" && !expectedExternalId.contains("::") && resolved.externalId.startsWith("$expectedExternalId::"))
+
+                if (!providerMatches || !idMatches) {
+                    currentLoadedTrackId = null
+                    _snapshot.update {
+                        it.copy(
+                            isPlaying = false,
+                            isBuffering = false,
+                            error = "Stream verification failed for \"${track.title}\" (mismatched track identity)",
+                        )
+                    }
+                    return@launch
+                }
+
+                val streamUrl = resolved.streamUrl.trim()
+                if (!streamUrl.startsWith("http://", ignoreCase = true) && !streamUrl.startsWith("https://", ignoreCase = true)) {
+                    currentLoadedTrackId = null
+                    _snapshot.update {
+                        it.copy(
+                            isPlaying = false,
+                            isBuffering = false,
+                            error = "Invalid resolved stream URL for \"${track.title}\"",
+                        )
+                    }
+                    return@launch
+                }
+
+                val sanitizedHeaders = CatalogRepository.sanitizeExternalStreamHeaders(resolved.requiredHeaders)
+                val art = runCatching { coverArtLoader(track) }.getOrNull()
+                if (myGen != loadGeneration) return@launch
+
+                // Never pass localUri or persist expiring CDN streamUrl on the track object itself
+                val effectiveFormat = if (resolved.format != AudioFormat.UNKNOWN) resolved.format else track.format
+                val effectiveDuration = if (track.durationMs > 0L) track.durationMs else resolved.resolvedDurationMs
+                val externalPlaybackTrack = track.copy(
+                    format = effectiveFormat,
+                    durationMs = effectiveDuration,
+                    localUri = null,
+                    streamUrl = null,
+                )
+                if (effectiveDuration > 0L && _snapshot.value.durationMs == 0L) {
+                    _snapshot.update { it.copy(durationMs = effectiveDuration) }
+                }
+                currentLoadedTrackId = track.id
+                playerController.loadTrack(
+                    track = externalPlaybackTrack,
+                    startPositionMs = startPositionMs,
+                    autoPlay = autoPlay,
+                    coverArtBytes = art,
+                    resolvedStreamUrl = streamUrl,
+                    requestHeaders = sanitizedHeaders,
+                )
+            } else {
+                val art = runCatching { coverArtLoader(track) }.getOrNull()
+                if (myGen != loadGeneration) return@launch
+                playerController.loadTrack(
+                    track = track,
+                    startPositionMs = startPositionMs,
+                    autoPlay = autoPlay,
+                    coverArtBytes = art,
+                )
+            }
         }
     }
 
@@ -411,6 +539,8 @@ class PlaybackCoordinator(
     }
 
     fun shutdown() {
+        loadGeneration++
+        activeLoadJob?.cancel()
         persistPlaybackState()
         playerController.release()
     }

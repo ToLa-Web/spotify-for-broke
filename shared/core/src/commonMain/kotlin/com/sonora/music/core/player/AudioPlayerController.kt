@@ -24,6 +24,8 @@ interface AudioPlayerController {
         startPositionMs: Long = 0L,
         autoPlay: Boolean = true,
         coverArtBytes: ByteArray? = null,
+        resolvedStreamUrl: String? = null,
+        requestHeaders: Map<String, String> = emptyMap(),
     )
 
     fun play()

@@ -1,5 +1,6 @@
 package com.sonora.music.core.sync
 
+import com.sonora.music.core.catalog.CatalogRepository
 import com.sonora.music.core.library.LibraryRepository
 import com.sonora.music.core.model.AudioFormat
 import com.sonora.music.core.model.AudioSourceType
@@ -193,39 +194,67 @@ class SyncEngine(
                 val existingByRemote = localTracks.mapNotNull { t -> t.remoteId?.let { it to t } }.toMap()
                 val existingByHash = localTracks.mapNotNull { t -> t.contentHash?.let { it to t } }.toMap()
                 val existingById = localTracks.associateBy { it.id }
+                val existingByProviderExternal = localTracks.mapNotNull { t ->
+                    val prov = t.effectiveProviderId
+                    val extId = t.externalId
+                    if (prov != null && !extId.isNullOrBlank()) (prov to extId) to t else null
+                }.toMap()
 
                 val mergedRemoteTracks = response.tracks.map { dto ->
-                    val existing = existingByRemote[dto.id]
-                        ?: existingById[dto.id]
-                        ?: dto.contentHash?.let { existingByHash[it] }
+                    val isExternalDto = dto.sourceType.equals("EXTERNAL", ignoreCase = true) ||
+                        (!dto.provider.isNullOrBlank() && !dto.externalId.isNullOrBlank())
 
-                    val streamUrl = apiClient.buildStreamUrl(current.serverUrl, dto.id)
-                    val coverUrl = if (dto.hasCoverArt) apiClient.buildCoverUrl(current.serverUrl, dto.id) else null
-                    val resolvedId = existing?.id ?: dto.id
-                    remoteIdToLocalId[dto.id] = resolvedId
+                    if (isExternalDto) {
+                        val normalizedProvider = dto.provider?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                        val cleanExternalId = dto.externalId?.trim()?.takeIf { it.isNotEmpty() }
+                        val existing = existingById[dto.id]
+                            ?: existingByRemote[dto.id]
+                            ?: if (normalizedProvider != null && cleanExternalId != null) {
+                                existingByProviderExternal[normalizedProvider to cleanExternalId]
+                            } else {
+                                null
+                            }
 
-                    Track(
-                        id = resolvedId,
-                        remoteId = dto.id,
-                        title = dto.title,
-                        artist = dto.artist,
-                        album = dto.album,
-                        albumArtist = dto.albumArtist.ifBlank { dto.artist },
-                        genre = dto.genre,
-                        trackNumber = dto.trackNumber,
-                        year = dto.year,
-                        durationMs = dto.durationMs,
-                        format = AudioFormat.fromExtension(dto.format),
-                        bitrateKbps = dto.bitrateKbps,
-                        sampleRateHz = dto.sampleRateHz,
-                        sourceType = if (existing?.localUri != null) AudioSourceType.LOCAL else AudioSourceType.REMOTE,
-                        localUri = existing?.localUri,
-                        streamUrl = streamUrl,
-                        coverArtPath = existing?.coverArtPath ?: coverUrl,
-                        contentHash = dto.contentHash ?: existing?.contentHash,
-                        fileSizeBytes = if (dto.fileSizeBytes > 0) dto.fileSizeBytes else existing?.fileSizeBytes ?: 0L,
-                        addedAt = if (dto.addedAt > 0) dto.addedAt else existing?.addedAt ?: currentTimeMillis(),
-                    )
+                        if (existing != null && existing.id != dto.id) {
+                            database.deleteTrack(existing.id)
+                        }
+                        remoteIdToLocalId[dto.id] = dto.id
+                        with(CatalogRepository) {
+                            dto.toCanonicalExternalTrack(existing)
+                        }
+                    } else {
+                        val existing = existingByRemote[dto.id]
+                            ?: existingById[dto.id]
+                            ?: dto.contentHash?.let { existingByHash[it] }
+
+                        val streamUrl = apiClient.buildStreamUrl(current.serverUrl, dto.id)
+                        val coverUrl = if (dto.hasCoverArt) apiClient.buildCoverUrl(current.serverUrl, dto.id) else null
+                        val resolvedId = existing?.id ?: dto.id
+                        remoteIdToLocalId[dto.id] = resolvedId
+
+                        Track(
+                            id = resolvedId,
+                            remoteId = dto.id,
+                            title = dto.title,
+                            artist = dto.artist,
+                            album = dto.album,
+                            albumArtist = dto.albumArtist.ifBlank { dto.artist },
+                            genre = dto.genre,
+                            trackNumber = dto.trackNumber,
+                            year = dto.year,
+                            durationMs = dto.durationMs,
+                            format = AudioFormat.fromExtension(dto.format),
+                            bitrateKbps = dto.bitrateKbps,
+                            sampleRateHz = dto.sampleRateHz,
+                            sourceType = if (existing?.localUri != null) AudioSourceType.LOCAL else AudioSourceType.PERSONAL_SERVER,
+                            localUri = existing?.localUri,
+                            streamUrl = streamUrl,
+                            coverArtPath = existing?.coverArtPath ?: coverUrl,
+                            contentHash = dto.contentHash ?: existing?.contentHash,
+                            fileSizeBytes = if (dto.fileSizeBytes > 0) dto.fileSizeBytes else existing?.fileSizeBytes ?: 0L,
+                            addedAt = if (dto.addedAt > 0) dto.addedAt else existing?.addedAt ?: currentTimeMillis(),
+                        )
+                    }
                 }
                 database.upsertTracks(mergedRemoteTracks)
 

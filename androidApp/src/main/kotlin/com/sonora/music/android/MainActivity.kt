@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.parseColor("#11131B")),
+            navigationBarStyle = SystemBarStyle.dark(Color.parseColor("#0B0C11")),
         )
 
         requestNotificationPermissionIfNeeded()

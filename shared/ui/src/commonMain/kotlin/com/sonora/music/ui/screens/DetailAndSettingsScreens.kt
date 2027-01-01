@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,6 +66,8 @@ import com.sonora.music.ui.components.TrackRow
 import com.sonora.music.ui.state.PlatformUiCallbacks
 import com.sonora.music.ui.state.SonoraUiController
 import com.sonora.music.ui.theme.SonoraColors
+import com.sonora.music.ui.theme.SonoraRadii
+import com.sonora.music.ui.theme.SonoraSizes
 import com.sonora.music.ui.theme.formatDuration
 import kotlinx.coroutines.launch
 
@@ -80,9 +83,13 @@ fun CollectionDetailScreen(
     onBack: () -> Unit,
     playlistActions: Playlist? = null,
 ) {
-    LazyColumn(
+    Box(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().widthIn(max = SonoraSizes.contentMaxWidth),
+        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
@@ -149,9 +156,10 @@ fun CollectionDetailScreen(
                                 }
                             },
                             enabled = tracks.isNotEmpty(),
+                            shape = RoundedCornerShape(SonoraRadii.pill),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = SonoraColors.AuroraTeal,
-                                contentColor = Color(0xFF041A15),
+                                containerColor = Color.White,
+                                contentColor = Color(0xFF0A0B0F),
                             ),
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -168,8 +176,9 @@ fun CollectionDetailScreen(
                                 }
                             },
                             enabled = tracks.isNotEmpty(),
+                            shape = RoundedCornerShape(SonoraRadii.pill),
                         ) {
-                            Icon(Icons.Filled.Shuffle, contentDescription = null, tint = SonoraColors.AuroraTeal, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Shuffle, contentDescription = null, tint = SonoraColors.TextPrimary, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Shuffle", color = SonoraColors.TextPrimary)
                         }
@@ -198,11 +207,12 @@ fun CollectionDetailScreen(
                     uiController = uiController,
                     indexLabel = "${index + 1}",
                     onClick = { uiController.container.playbackCoordinator.playTracks(tracks, index) },
-                    onToggleLike = { uiController.toggleLikeAndAutoSync(track.id) },
-                    onMoreClick = { uiController.openTrackOptions(track) },
+                    onToggleLike = { uiController.toggleLikeTrack(track) },
+                    onMoreClick = { uiController.openTrackOptions(track, playlistContextId = playlistActions?.id) },
                 )
             }
         }
+    }
     }
 }
 
@@ -432,6 +442,7 @@ fun SettingsSyncScreen(
                                     result.onSuccess {
                                         uiController.showMessage("Signed in as ${it.username}")
                                         uiController.container.syncEngine.syncNow()
+                                        uiController.loadDiscoverSections(forceRefresh = true)
                                     }.onFailure {
                                         uiController.showMessage(it.message ?: "Authentication failed")
                                     }

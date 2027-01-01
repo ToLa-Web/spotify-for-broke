@@ -28,7 +28,7 @@ import io.ktor.http.isSuccess
 import kotlinx.serialization.json.Json
 
 class SonoraApiClient(
-    private val httpClient: HttpClient = createPlatformHttpClient(),
+    internal val httpClient: HttpClient = createPlatformHttpClient(),
 ) {
     private val json = Json {
         ignoreUnknownKeys = true

@@ -1,12 +1,17 @@
 package com.sonora.music.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,18 +29,22 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Search
@@ -43,6 +52,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -73,20 +83,26 @@ import androidx.compose.ui.unit.dp
 import com.sonora.music.core.model.AudioSourceType
 import com.sonora.music.core.model.Playlist
 import com.sonora.music.core.model.Track
+import com.sonora.music.ui.components.ArtworkBox
 import com.sonora.music.ui.components.CompactMiniPlayer
 import com.sonora.music.ui.components.DesktopPlaybackBar
+import com.sonora.music.ui.components.ProviderBadge
 import com.sonora.music.ui.components.QueuePanel
 import com.sonora.music.ui.components.SonoraBrandMark
 import com.sonora.music.ui.screens.CollectionDetailScreen
 import com.sonora.music.ui.screens.HomeScreen
 import com.sonora.music.ui.screens.LibraryScreen
 import com.sonora.music.ui.screens.NowPlayingScreen
+import com.sonora.music.ui.screens.OnlineCollectionDetailScreen
 import com.sonora.music.ui.screens.SearchScreen
 import com.sonora.music.ui.screens.SettingsSyncScreen
+import com.sonora.music.ui.screens.TrackDetailScreen
 import com.sonora.music.ui.state.NavRoute
 import com.sonora.music.ui.state.PlatformUiCallbacks
 import com.sonora.music.ui.state.SonoraUiController
 import com.sonora.music.ui.theme.SonoraColors
+import com.sonora.music.ui.theme.SonoraRadii
+import com.sonora.music.ui.theme.SonoraSizes
 import com.sonora.music.ui.theme.SonoraTheme
 
 @Composable
@@ -144,6 +160,9 @@ fun SonoraApp(
                             onToggleMute = { container.playbackCoordinator.toggleMute() },
                             onToggleQueue = { uiController.toggleQueueVisible() },
                             onToggleLike = { uiController.toggleLikeAndAutoSync(it) },
+                            onOpenTrackDetails = {
+                                snapshot.currentTrack?.let { uiController.navigateTo(NavRoute.TrackDetail(it)) }
+                            },
                         )
                     } else {
                         Column(
@@ -179,6 +198,8 @@ fun SonoraApp(
                         DesktopSidebar(
                             currentRoute = uiState.route,
                             playlists = playlists,
+                            tracksById = tracksById,
+                            uiController = uiController,
                             isAuthenticated = session.isAuthenticated,
                             username = session.username,
                             onSelectRoute = { uiController.navigateTo(it, clearBackStack = true) },
@@ -204,6 +225,8 @@ fun SonoraApp(
                                     likedCount = likedIds.size,
                                     recentlyPlayed = recentlyPlayed,
                                     recentlyAdded = recentlyAdded,
+                                    discover = uiState.discover,
+                                    session = session,
                                     snapshot = snapshot,
                                     uiController = uiController,
                                     callbacks = callbacks,
@@ -212,7 +235,16 @@ fun SonoraApp(
 
                                 NavRoute.Search -> SearchScreen(
                                     query = uiState.searchQuery,
+                                    sourceFilter = uiState.searchSourceFilter,
                                     results = uiState.searchResults,
+                                    onlineTracks = uiState.onlineSearchTracks,
+                                    onlineCollections = uiState.onlineSearchCollections,
+                                    providerErrors = uiState.searchProviderErrors,
+                                    isSearchingOnline = uiState.isSearchingOnline,
+                                    exactMatchFound = uiState.searchExactMatchFound,
+                                    hasMoreOnlineResults = uiState.hasMoreSearchResults,
+                                    isLoadingMoreOnline = uiState.isLoadingMoreSearch,
+                                    loadMoreError = uiState.loadMoreSearchError,
                                     snapshot = snapshot,
                                     tracksById = tracksById,
                                     uiController = uiController,
@@ -225,6 +257,8 @@ fun SonoraApp(
                                     albums = albums,
                                     artists = artists,
                                     playlists = playlists,
+                                    recentlyPlayedCount = recentlyPlayed.size,
+                                    recentlyAddedCount = recentlyAdded.size,
                                     snapshot = snapshot,
                                     uiController = uiController,
                                     callbacks = callbacks,
@@ -316,6 +350,22 @@ fun SonoraApp(
                                     uiController = uiController,
                                     callbacks = callbacks,
                                 )
+
+                                is NavRoute.TrackDetail -> TrackDetailScreen(
+                                    track = route.track,
+                                    detailState = uiState.trackDetail,
+                                    localAlbums = albums,
+                                    uiController = uiController,
+                                    onBack = { uiController.navigateBack() },
+                                )
+
+                                is NavRoute.OnlineCollectionDetail -> OnlineCollectionDetailScreen(
+                                    route = route,
+                                    state = uiState.onlineCollectionDetail,
+                                    snapshot = snapshot,
+                                    uiController = uiController,
+                                    onBack = { uiController.navigateBack() },
+                                )
                             }
                         }
                     }
@@ -353,12 +403,17 @@ fun SonoraApp(
                     onSeek = { container.playbackCoordinator.seekTo(it) },
                     onToggleShuffle = { container.playbackCoordinator.toggleShuffle() },
                     onCycleRepeat = { container.playbackCoordinator.cycleRepeatMode() },
-                    onToggleLike = { uiController.toggleLikeAndAutoSync(it) },
+                    onToggleLike = { snapshot.currentTrack?.let { uiController.toggleLikeTrack(it) } },
                     onVolumeChange = { container.playbackCoordinator.setVolume(it) },
                     onToggleMute = { container.playbackCoordinator.toggleMute() },
                     onOpenQueue = { uiController.setQueueVisible(true) },
                     onAddToPlaylist = { snapshot.currentTrack?.let { uiController.openAddToPlaylist(it) } },
                     onMoreOptions = { snapshot.currentTrack?.let { uiController.openTrackOptions(it) } },
+                    onOpenDetails = {
+                        snapshot.currentTrack?.let { track ->
+                            uiController.navigateTo(NavRoute.TrackDetail(track))
+                        }
+                    },
                 )
             }
 
@@ -387,10 +442,17 @@ fun SonoraApp(
 
             // Track options dialog
             uiState.trackOptionsTarget?.let { target ->
+                val playlistContextId = uiState.trackOptionsPlaylistId
                 TrackOptionsDialog(
                     track = target,
                     canUpload = target.sourceType == AudioSourceType.LOCAL && session.isAuthenticated && callbacks.onUploadTrackToServer != null,
+                    canSaveExternal = target.isExternal && target.remoteId.isNullOrBlank() && session.isAuthenticated,
+                    canRemoveFromPlaylist = playlistContextId != null,
                     onDismiss = { uiController.openTrackOptions(null) },
+                    onViewDetails = {
+                        uiController.openTrackOptions(null)
+                        uiController.navigateTo(NavRoute.TrackDetail(target))
+                    },
                     onPlayNext = {
                         container.playbackCoordinator.playNextInQueue(target)
                         uiController.showMessage("Playing \"${target.title}\" next")
@@ -402,10 +464,20 @@ fun SonoraApp(
                         uiController.openTrackOptions(null)
                     },
                     onToggleLike = {
-                        uiController.toggleLikeAndAutoSync(target.id)
+                        uiController.toggleLikeTrack(target)
+                        uiController.openTrackOptions(null)
+                    },
+                    onSaveToLibrary = {
+                        uiController.saveExternalTrackToLibrary(target)
                         uiController.openTrackOptions(null)
                     },
                     onAddToPlaylist = { uiController.openAddToPlaylist(target) },
+                    onRemoveFromPlaylist = {
+                        if (playlistContextId != null) {
+                            uiController.removeTrackFromPlaylist(playlistContextId, target.id)
+                        }
+                        uiController.openTrackOptions(null)
+                    },
                     onUpload = {
                         callbacks.onUploadTrackToServer?.invoke(target)
                         uiController.openTrackOptions(null)
@@ -501,6 +573,8 @@ private fun CompactBottomNavBar(
 private fun DesktopSidebar(
     currentRoute: NavRoute,
     playlists: List<Playlist>,
+    tracksById: Map<String, Track>,
+    uiController: SonoraUiController,
     isAuthenticated: Boolean,
     username: String?,
     onSelectRoute: (NavRoute) -> Unit,
@@ -508,75 +582,129 @@ private fun DesktopSidebar(
     onImportLocal: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier.width(248.dp).fillMaxHeight(),
+        modifier = Modifier.width(SonoraSizes.sidebarWidth).fillMaxHeight(),
         color = SonoraColors.SidebarBg,
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+        Row(modifier = Modifier.fillMaxHeight()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 14.dp, vertical = 16.dp),
             ) {
-                SonoraBrandMark(size = 34.dp)
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text("Sonora", style = MaterialTheme.typography.titleLarge, color = SonoraColors.TextPrimary)
-                    Text("Personal Hi-Fi", style = MaterialTheme.typography.labelSmall, color = SonoraColors.AuroraTeal)
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            SidebarNavItem("Home", Icons.Filled.Home, currentRoute == NavRoute.Home) { onSelectRoute(NavRoute.Home) }
-            SidebarNavItem("Search", Icons.Filled.Search, currentRoute == NavRoute.Search) { onSelectRoute(NavRoute.Search) }
-            SidebarNavItem("Your Library", Icons.Filled.LibraryMusic, currentRoute == NavRoute.Library) { onSelectRoute(NavRoute.Library) }
-
-            HorizontalDivider(color = SonoraColors.Divider, modifier = Modifier.padding(vertical = 10.dp))
-
-            SidebarNavItem("Liked Songs", Icons.Filled.Favorite, currentRoute == NavRoute.LikedSongs, SonoraColors.RoseHeart) {
-                onSelectRoute(NavRoute.LikedSongs)
-            }
-            SidebarNavItem("Recently Played", Icons.Filled.History, currentRoute == NavRoute.RecentlyPlayed) {
-                onSelectRoute(NavRoute.RecentlyPlayed)
-            }
-            SidebarNavItem("Recently Added", Icons.Filled.NewReleases, currentRoute == NavRoute.RecentlyAdded) {
-                onSelectRoute(NavRoute.RecentlyAdded)
-            }
-
-            HorizontalDivider(color = SonoraColors.Divider, modifier = Modifier.padding(vertical = 10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("PLAYLISTS", style = MaterialTheme.typography.labelSmall, color = SonoraColors.TextMuted)
-                TextButton(onClick = onCreatePlaylist) {
-                    Icon(Icons.Filled.Add, contentDescription = null, tint = SonoraColors.AuroraTeal, modifier = Modifier.size(16.dp))
-                    Text("New", color = SonoraColors.AuroraTeal, style = MaterialTheme.typography.labelSmall)
-                }
-            }
-
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                items(playlists, key = { it.id }) { pl ->
-                    val active = (currentRoute as? NavRoute.PlaylistDetail)?.playlistId == pl.id
-                    SidebarNavItem(pl.name, Icons.AutoMirrored.Filled.PlaylistPlay, active) {
-                        onSelectRoute(NavRoute.PlaylistDetail(pl.id))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    SonoraBrandMark(size = 32.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("Sonora", style = MaterialTheme.typography.titleLarge, color = SonoraColors.TextPrimary)
+                        Text("Personal Hi-Fi", style = MaterialTheme.typography.labelSmall, color = SonoraColors.TextMuted)
                     }
                 }
+
+                Spacer(Modifier.height(14.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    SidebarNavItem("Home", Icons.Filled.Home, currentRoute == NavRoute.Home) { onSelectRoute(NavRoute.Home) }
+                    SidebarNavItem("Search", Icons.Filled.Search, currentRoute == NavRoute.Search) { onSelectRoute(NavRoute.Search) }
+                    SidebarNavItem("Your Library", Icons.Filled.LibraryMusic, currentRoute == NavRoute.Library) { onSelectRoute(NavRoute.Library) }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "LIBRARY",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SonoraColors.TextMuted,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    SidebarNavItem(
+                        label = "Liked Songs",
+                        icon = Icons.Filled.Favorite,
+                        selected = currentRoute == NavRoute.LikedSongs,
+                        activeTint = SonoraColors.RoseHeart,
+                    ) {
+                        onSelectRoute(NavRoute.LikedSongs)
+                    }
+                    SidebarNavItem("Recently Played", Icons.Filled.History, currentRoute == NavRoute.RecentlyPlayed) {
+                        onSelectRoute(NavRoute.RecentlyPlayed)
+                    }
+                    SidebarNavItem("Recently Added", Icons.Filled.NewReleases, currentRoute == NavRoute.RecentlyAdded) {
+                        onSelectRoute(NavRoute.RecentlyAdded)
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("PLAYLISTS", style = MaterialTheme.typography.labelSmall, color = SonoraColors.TextMuted)
+                    IconButton(onClick = onCreatePlaylist, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = "New playlist",
+                            tint = SonoraColors.TextSecondary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (playlists.isEmpty()) {
+                        item {
+                            Text(
+                                text = "Create a playlist to organize local and online tracks.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SonoraColors.TextMuted,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    } else {
+                        items(playlists, key = { it.id }) { pl ->
+                            val active = (currentRoute as? NavRoute.PlaylistDetail)?.playlistId == pl.id
+                            val cover = pl.trackIds.firstNotNullOfOrNull { tracksById[it]?.effectiveArtworkUrlOrPath }
+                            SidebarPlaylistItem(
+                                playlist = pl,
+                                coverArtPath = cover,
+                                uiController = uiController,
+                                selected = active,
+                                onClick = { onSelectRoute(NavRoute.PlaylistDetail(pl.id)) },
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = SonoraColors.Divider, modifier = Modifier.padding(vertical = 10.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    SidebarNavItem("Import Local Audio", Icons.Filled.FolderOpen, false, onClick = onImportLocal)
+                    SidebarNavItem(
+                        label = if (isAuthenticated) "Sync · ${username ?: "Connected"}" else "Server & Sync",
+                        icon = Icons.Filled.CloudSync,
+                        selected = currentRoute == NavRoute.SettingsSync,
+                        trailingDotColor = if (isAuthenticated) SonoraColors.AuroraTeal else null,
+                        onClick = { onSelectRoute(NavRoute.SettingsSync) },
+                    )
+                }
             }
 
-            HorizontalDivider(color = SonoraColors.Divider, modifier = Modifier.padding(vertical = 8.dp))
-
-            SidebarNavItem("Import Local Audio", Icons.Filled.FolderOpen, false, SonoraColors.AuroraTeal, onClick = onImportLocal)
-            SidebarNavItem(
-                label = if (isAuthenticated) "Sync · ${username ?: "Connected"}" else "Server & Sync",
-                icon = Icons.Filled.CloudSync,
-                selected = currentRoute == NavRoute.SettingsSync,
-                iconTint = if (isAuthenticated) SonoraColors.AuroraTeal else SonoraColors.ElectricViolet,
-                onClick = { onSelectRoute(NavRoute.SettingsSync) },
+            // Hairline vertical divider separating sidebar from canvas
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(SonoraColors.Divider),
             )
         }
     }
@@ -587,33 +715,126 @@ private fun SidebarNavItem(
     label: String,
     icon: ImageVector,
     selected: Boolean,
-    iconTint: Color? = null,
+    activeTint: Color = SonoraColors.AuroraTeal,
+    trailingDotColor: Color? = null,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) SonoraColors.SurfaceElevated else Color.Transparent
+    val hover = remember { MutableInteractionSource() }
+    val isHovered by hover.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            selected -> SonoraColors.ActiveOverlay
+            isHovered -> SonoraColors.HoverOverlay
+            else -> Color.Transparent
+        },
+        animationSpec = tween(140),
+        label = "navItemBg",
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(SonoraRadii.sm))
             .background(bg)
+            .hoverable(hover)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(16.dp)
+                .clip(RoundedCornerShape(SonoraRadii.pill))
+                .background(if (selected) activeTint else Color.Transparent),
+        )
+        Spacer(Modifier.width(9.dp))
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = iconTint ?: if (selected) SonoraColors.AuroraTeal else SonoraColors.TextSecondary,
-            modifier = Modifier.size(20.dp),
+            tint = when {
+                selected -> activeTint
+                isHovered -> SonoraColors.TextPrimary
+                else -> SonoraColors.TextSecondary
+            },
+            modifier = Modifier.size(19.dp),
         )
         Spacer(Modifier.width(12.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) SonoraColors.TextPrimary else SonoraColors.TextSecondary,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected || isHovered) SonoraColors.TextPrimary else SonoraColors.TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
+        if (trailingDotColor != null) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(trailingDotColor),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SidebarPlaylistItem(
+    playlist: Playlist,
+    coverArtPath: String?,
+    uiController: SonoraUiController,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val hover = remember { MutableInteractionSource() }
+    val isHovered by hover.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            selected -> SonoraColors.ActiveOverlay
+            isHovered -> SonoraColors.HoverOverlay
+            else -> Color.Transparent
+        },
+        animationSpec = tween(140),
+        label = "plNavBg",
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(SonoraRadii.sm))
+            .background(bg)
+            .hoverable(hover)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ArtworkBox(
+            coverArtPath = coverArtPath,
+            seed = "pl:${playlist.id}:${playlist.name}",
+            uiController = uiController,
+            modifier = Modifier.size(26.dp),
+            cornerRadius = 5.dp,
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = playlist.name,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected || isHovered) SonoraColors.TextPrimary else SonoraColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (playlist.trackIds.isNotEmpty()) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = playlist.trackIds.size.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = SonoraColors.TextMuted,
+            )
+        }
     }
 }
 
@@ -621,24 +842,39 @@ private fun SidebarNavItem(
 private fun TrackOptionsDialog(
     track: Track,
     canUpload: Boolean,
+    canSaveExternal: Boolean,
+    canRemoveFromPlaylist: Boolean,
     onDismiss: () -> Unit,
+    onViewDetails: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onToggleLike: () -> Unit,
+    onSaveToLibrary: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onRemoveFromPlaylist: () -> Unit,
     onUpload: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SonoraColors.SurfaceCard,
         title = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = SonoraColors.TextPrimary)
-                Text("${track.artist} · ${track.qualityLabel}", style = MaterialTheme.typography.bodyMedium, color = SonoraColors.TextSecondary)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProviderBadge(sourceType = track.sourceType, compact = true)
+                    Text(
+                        "${track.artist} · ${track.qualityLabel}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SonoraColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                DialogActionRow("Track Details & Licensing", Icons.Filled.Info, onViewDetails)
                 DialogActionRow("Play Next", Icons.AutoMirrored.Filled.QueueMusic, onPlayNext)
                 DialogActionRow("Add to Queue", Icons.AutoMirrored.Filled.PlaylistPlay, onAddToQueue)
                 DialogActionRow(
@@ -646,7 +882,13 @@ private fun TrackOptionsDialog(
                     if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                     onToggleLike,
                 )
+                if (canSaveExternal) {
+                    DialogActionRow("Save to Your Library", Icons.Filled.BookmarkBorder, onSaveToLibrary)
+                }
                 DialogActionRow("Add to Playlist", Icons.AutoMirrored.Filled.PlaylistAdd, onAddToPlaylist)
+                if (canRemoveFromPlaylist) {
+                    DialogActionRow("Remove from Playlist", Icons.Filled.Delete, onRemoveFromPlaylist)
+                }
                 if (canUpload) {
                     DialogActionRow("Upload to Sonora Server", Icons.Filled.CloudUpload, onUpload)
                 }

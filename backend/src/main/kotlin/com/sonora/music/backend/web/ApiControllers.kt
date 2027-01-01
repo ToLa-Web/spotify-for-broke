@@ -1,6 +1,7 @@
 package com.sonora.music.backend.web
 
 import com.sonora.music.backend.config.SonoraPrincipal
+import com.sonora.music.backend.domain.TrackSourceType
 import com.sonora.music.backend.service.AuthResult
 import com.sonora.music.backend.service.AuthService
 import com.sonora.music.backend.service.MediaLibraryService
@@ -126,7 +127,14 @@ class StreamController(
         @RequestHeader(value = HttpHeaders.RANGE, required = false) rangeHeader: String?,
     ): ResponseEntity<StreamingResponseBody> {
         val track = mediaLibraryService.getTrackEntity(principal.userId, trackId)
-        val file = File(track.filePath)
+        val localFilePath = track.filePath
+        if (track.sourceType == TrackSourceType.EXTERNAL || localFilePath.isNullOrBlank()) {
+            throw ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "External tracks cannot be streamed from local file storage; use /api/catalog/${track.provider}/tracks/${track.externalId}/stream-url",
+            )
+        }
+        val file = File(localFilePath)
         if (!file.exists() || !file.isFile) {
             throw ResponseStatusException(HttpStatus.NOT_FOUND, "Audio file missing from storage")
         }

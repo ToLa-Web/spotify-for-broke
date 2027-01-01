@@ -34,6 +34,12 @@ services:
       SONORA_JWT_SECRET: ${SONORA_JWT_SECRET:-replace-with-a-64-character-random-secret-key-for-production-use}
       SONORA_MEDIA_DIR: /data/media
       SONORA_COVER_DIR: /data/covers
+      SONORA_AUDIUS_APP_NAME: ${SONORA_AUDIUS_APP_NAME:-Sonora}
+      SONORA_AUDIUS_API_KEY: ${SONORA_AUDIUS_API_KEY:-}
+      SONORA_AUDIUS_BEARER_TOKEN: ${SONORA_AUDIUS_BEARER_TOKEN:-}
+      SONORA_JAMENDO_CLIENT_ID: ${SONORA_JAMENDO_CLIENT_ID:-}
+      SONORA_JAMENDO_CLIENT_SECRET: ${SONORA_JAMENDO_CLIENT_SECRET:-}
+      SONORA_ARCHIVE_USER_AGENT: ${SONORA_ARCHIVE_USER_AGENT:-Sonora/1.0 (personal music player)}
     ports:
       - "${API_PORT:-8080}:8080"
     volumes:

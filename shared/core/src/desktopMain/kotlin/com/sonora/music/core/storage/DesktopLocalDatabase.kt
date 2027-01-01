@@ -53,7 +53,12 @@ class DesktopLocalDatabase(
                     cover_art_path TEXT,
                     content_hash TEXT,
                     file_size_bytes INTEGER NOT NULL,
-                    added_at INTEGER NOT NULL
+                    added_at INTEGER NOT NULL,
+                    provider TEXT,
+                    external_id TEXT,
+                    external_artwork_url TEXT,
+                    external_page_url TEXT,
+                    license_info TEXT
                 )
                 """.trimIndent(),
             )
@@ -108,6 +113,69 @@ class DesktopLocalDatabase(
                 """.trimIndent(),
             )
         }
+        runMigrations()
+    }
+
+    private fun runMigrations() {
+        val currentVersion = getSchemaVersion()
+        if (currentVersion >= DB_VERSION) return
+
+        val prevAutoCommit = connection.autoCommit
+        connection.autoCommit = false
+        try {
+            if (currentVersion < 2) {
+                migrateToV2()
+            }
+            connection.createStatement().use { st ->
+                st.execute("PRAGMA user_version = $DB_VERSION")
+            }
+            connection.commit()
+        } catch (e: Exception) {
+            runCatching { connection.rollback() }
+            throw e
+        } finally {
+            connection.autoCommit = prevAutoCommit
+        }
+    }
+
+    private fun migrateToV2() {
+        val existingColumns = HashSet<String>()
+        connection.createStatement().use { st ->
+            st.executeQuery("PRAGMA table_info(tracks)").use { rs ->
+                while (rs.next()) {
+                    existingColumns.add(rs.getString("name").lowercase())
+                }
+            }
+            val v2Columns = listOf(
+                "provider" to "TEXT",
+                "external_id" to "TEXT",
+                "external_artwork_url" to "TEXT",
+                "external_page_url" to "TEXT",
+                "license_info" to "TEXT",
+            )
+            for ((column, definition) in v2Columns) {
+                if (column !in existingColumns) {
+                    st.execute("ALTER TABLE tracks ADD COLUMN $column $definition")
+                }
+            }
+            st.execute("UPDATE tracks SET source_type = 'PERSONAL_SERVER' WHERE source_type = 'REMOTE'")
+            st.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_provider_external
+                    ON tracks(provider, external_id)
+                    WHERE provider IS NOT NULL AND external_id IS NOT NULL
+                """.trimIndent(),
+            )
+        }
+    }
+
+    @Synchronized
+    fun getSchemaVersion(): Int {
+        connection.createStatement().use { st ->
+            st.executeQuery("PRAGMA user_version").use { rs ->
+                return if (rs.next()) rs.getInt(1) else 0
+            }
+        }
     }
 
     @Synchronized
@@ -146,6 +214,18 @@ class DesktopLocalDatabase(
     }
 
     @Synchronized
+    override fun getTrackByProviderAndExternalId(provider: String, externalId: String): Track? {
+        val normalizedProvider = provider.trim().lowercase()
+        val normalizedExternalId = externalId.trim()
+        if (normalizedProvider.isEmpty() || normalizedExternalId.isEmpty()) return null
+        connection.prepareStatement("SELECT * FROM tracks WHERE lower(provider) = ? AND external_id = ? LIMIT 1").use { ps ->
+            ps.setString(1, normalizedProvider)
+            ps.setString(2, normalizedExternalId)
+            ps.executeQuery().use { rs -> return if (rs.next()) rs.toTrack() else null }
+        }
+    }
+
+    @Synchronized
     override fun upsertTrack(track: Track) {
         upsertTracks(listOf(track))
     }
@@ -158,14 +238,17 @@ class DesktopLocalDatabase(
                 id, remote_id, title, artist, album, album_artist, genre, track_number,
                 release_year, duration_ms, format, bitrate_kbps, sample_rate_hz,
                 source_type, local_uri, stream_url, cover_art_path, content_hash,
-                file_size_bytes, added_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                file_size_bytes, added_at, provider, external_id,
+                external_artwork_url, external_page_url, license_info
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """.trimIndent()
         val prevAutoCommit = connection.autoCommit
         connection.autoCommit = false
         try {
             connection.prepareStatement(sql).use { ps ->
                 for (t in tracks) {
+                    val normalizedSource = t.sourceType.normalized()
+                    val effectiveStreamUrl = if (t.isExternal) null else t.streamUrl
                     ps.setString(1, t.id)
                     ps.setStringOrNull(2, t.remoteId)
                     ps.setString(3, t.title)
@@ -179,13 +262,18 @@ class DesktopLocalDatabase(
                     ps.setString(11, t.format.name)
                     ps.setInt(12, t.bitrateKbps)
                     ps.setInt(13, t.sampleRateHz)
-                    ps.setString(14, t.sourceType.name)
-                    ps.setStringOrNull(15, t.localUri)
-                    ps.setStringOrNull(16, t.streamUrl)
+                    ps.setString(14, normalizedSource.name)
+                    ps.setStringOrNull(15, if (t.isExternal) null else t.localUri)
+                    ps.setStringOrNull(16, effectiveStreamUrl)
                     ps.setStringOrNull(17, t.coverArtPath)
                     ps.setStringOrNull(18, t.contentHash)
                     ps.setLong(19, t.fileSizeBytes)
                     ps.setLong(20, t.addedAt)
+                    ps.setStringOrNull(21, t.effectiveProviderId)
+                    ps.setStringOrNull(22, t.externalId)
+                    ps.setStringOrNull(23, t.externalArtworkUrl)
+                    ps.setStringOrNull(24, t.externalPageUrl)
+                    ps.setStringOrNull(25, t.licenseInfo)
                     ps.addBatch()
                 }
                 ps.executeBatch()
@@ -382,28 +470,43 @@ class DesktopLocalDatabase(
         if (value != null) setString(idx, value) else setNull(idx, Types.VARCHAR)
     }
 
-    private fun ResultSet.toTrack(): Track = Track(
-        id = getString("id"),
-        remoteId = getString("remote_id"),
-        title = getString("title"),
-        artist = getString("artist"),
-        album = getString("album"),
-        albumArtist = getString("album_artist"),
-        genre = getString("genre"),
-        trackNumber = getInt("track_number"),
-        year = getInt("release_year"),
-        durationMs = getLong("duration_ms"),
-        format = runCatching { AudioFormat.valueOf(getString("format")) }.getOrDefault(AudioFormat.MP3),
-        bitrateKbps = getInt("bitrate_kbps"),
-        sampleRateHz = getInt("sample_rate_hz"),
-        sourceType = runCatching { AudioSourceType.valueOf(getString("source_type")) }.getOrDefault(AudioSourceType.LOCAL),
-        localUri = getString("local_uri"),
-        streamUrl = getString("stream_url"),
-        coverArtPath = getString("cover_art_path"),
-        contentHash = getString("content_hash"),
-        fileSizeBytes = getLong("file_size_bytes"),
-        addedAt = getLong("added_at"),
-    )
+    private fun ResultSet.toTrack(): Track {
+        val providerValue = getString("provider")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val externalIdValue = getString("external_id")?.trim()?.takeIf { it.isNotEmpty() }
+        val externalArtworkValue = getString("external_artwork_url")?.trim()?.takeIf { it.isNotEmpty() }
+        val sourceTypeValue = AudioSourceType.fromStoredValue(
+            raw = getString("source_type"),
+            provider = providerValue,
+        )
+        val storedCover = getString("cover_art_path")
+        return Track(
+            id = getString("id"),
+            remoteId = getString("remote_id"),
+            title = getString("title"),
+            artist = getString("artist"),
+            album = getString("album"),
+            albumArtist = getString("album_artist"),
+            genre = getString("genre"),
+            trackNumber = getInt("track_number"),
+            year = getInt("release_year"),
+            durationMs = getLong("duration_ms"),
+            format = runCatching { AudioFormat.valueOf(getString("format")) }.getOrDefault(AudioFormat.MP3),
+            bitrateKbps = getInt("bitrate_kbps"),
+            sampleRateHz = getInt("sample_rate_hz"),
+            sourceType = sourceTypeValue,
+            localUri = if (sourceTypeValue.isExternal) null else getString("local_uri"),
+            streamUrl = if (sourceTypeValue.isExternal) null else getString("stream_url"),
+            coverArtPath = storedCover ?: externalArtworkValue,
+            contentHash = getString("content_hash"),
+            fileSizeBytes = getLong("file_size_bytes"),
+            addedAt = getLong("added_at"),
+            provider = providerValue,
+            externalId = externalIdValue,
+            externalArtworkUrl = externalArtworkValue,
+            externalPageUrl = getString("external_page_url"),
+            licenseInfo = getString("license_info"),
+        )
+    }
 
     private fun ResultSet.toPlaylist(): Playlist {
         val trackIds = runCatching {
@@ -423,6 +526,8 @@ class DesktopLocalDatabase(
     }
 
     companion object {
+        const val DB_VERSION = 2
+
         fun defaultAppDataDir(): File {
             val localAppData = System.getenv("LOCALAPPDATA")
             val base = if (!localAppData.isNullOrBlank()) {

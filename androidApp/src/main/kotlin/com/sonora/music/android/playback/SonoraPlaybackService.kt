@@ -2,6 +2,7 @@ package com.sonora.music.android.playback
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -9,31 +10,118 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.sonora.music.android.MainActivity
+import com.sonora.music.core.catalog.CatalogRepository
+import com.sonora.music.core.network.BackendOriginMatcher
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Shared thread-safe store for the active Bearer token injected into Media3 HTTP streaming requests.
+ * Thread-safe holder for the configured Sonora backend origin, active Bearer token,
+ * and optional non-secret provider headers for the active external stream.
+ * Authorization headers are strictly scoped to requests targeting our own Sonora backend.
  */
 object SonoraStreamAuthHolder {
-    private val accessToken = AtomicReference<String?>(null)
+    private data class AuthContext(
+        val serverUrl: String = "",
+        val accessToken: String? = null,
+    )
 
-    fun setAccessToken(token: String?) {
-        accessToken.set(token?.takeIf { it.isNotBlank() })
+    private data class ExternalStreamHeaderContext(
+        val streamUrl: String = "",
+        val headers: Map<String, String> = emptyMap(),
+    )
+
+    private val contextRef = AtomicReference(AuthContext())
+    private val externalHeadersRef = AtomicReference(ExternalStreamHeaderContext())
+
+    fun setAuthContext(serverUrl: String, accessToken: String?) {
+        contextRef.set(
+            AuthContext(
+                serverUrl = serverUrl.trim(),
+                accessToken = accessToken?.trim()?.takeIf { it.isNotEmpty() },
+            ),
+        )
     }
 
-    fun getAuthHeaders(): Map<String, String> {
-        val token = accessToken.get() ?: return emptyMap()
-        return mapOf("Authorization" to "Bearer $token")
+    fun setExternalStreamHeaders(streamUrl: String?, headers: Map<String, String>) {
+        val cleanUrl = streamUrl?.trim().orEmpty()
+        val sanitized = if (cleanUrl.isEmpty()) emptyMap() else CatalogRepository.sanitizeExternalStreamHeaders(headers)
+        externalHeadersRef.set(ExternalStreamHeaderContext(streamUrl = cleanUrl, headers = sanitized))
+    }
+
+    fun authorizationHeaderFor(targetUrl: String?): String? {
+        val ctx = contextRef.get()
+        val token = BackendOriginMatcher.resolveBackendAuthToken(
+            targetUrl = targetUrl,
+            backendServerUrl = ctx.serverUrl,
+            accessToken = ctx.accessToken,
+        ) ?: return null
+        return "Bearer $token"
+    }
+
+    fun requestHeadersFor(targetUrl: String?): Map<String, String> {
+        val authHeader = authorizationHeaderFor(targetUrl)
+        if (authHeader != null) {
+            return mapOf("Authorization" to authHeader)
+        }
+        val ext = externalHeadersRef.get()
+        if (ext.headers.isEmpty() || ext.streamUrl.isEmpty()) {
+            return emptyMap()
+        }
+        return if (BackendOriginMatcher.isSameBackendOrigin(targetUrl, ext.streamUrl)) {
+            ext.headers
+        } else {
+            emptyMap()
+        }
+    }
+}
+
+/**
+ * Media3 DataSource wrapper that attaches the Sonora JWT Authorization header ONLY when
+ * the request URI matches our configured Sonora backend origin. External CDN/provider URLs
+ * never receive the Sonora Bearer token, while still supporting optional sanitized
+ * provider-specific request headers scoped to the resolved external stream origin.
+ */
+@UnstableApi
+internal class BackendScopedAuthHttpDataSource(
+    private val delegate: HttpDataSource,
+    private val headersResolver: (String?) -> Map<String, String> = { SonoraStreamAuthHolder.requestHeadersFor(it) },
+) : DataSource {
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        delegate.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        delegate.clearAllRequestProperties()
+        val headers = headersResolver(dataSpec.uri.toString())
+        for ((name, value) in headers) {
+            delegate.setRequestProperty(name, value)
+        }
+        return delegate.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        delegate.read(buffer, offset, length)
+
+    override fun getUri(): Uri? = delegate.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = delegate.responseHeaders
+
+    override fun close() {
+        delegate.close()
     }
 }
 
@@ -69,8 +157,7 @@ class SonoraPlaybackService : MediaSessionService() {
             .setReadTimeoutMs(30_000)
 
         val authHttpFactory = DataSource.Factory {
-            httpFactory.setDefaultRequestProperties(SonoraStreamAuthHolder.getAuthHeaders())
-            httpFactory.createDataSource()
+            BackendScopedAuthHttpDataSource(httpFactory.createDataSource())
         }
 
         val dataSourceFactory = DefaultDataSource.Factory(this, authHttpFactory)
